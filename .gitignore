@@ -1,0 +1,7 @@
+.env
+artifacts/
+runtime/
+data/materials/
+inputs/manual/
+__pycache__/
+*.pyc
