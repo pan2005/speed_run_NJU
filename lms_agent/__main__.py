@@ -1,3 +1,5 @@
+import argparse
+
 from .agents.orchestrator import Orchestrator
 
 
@@ -9,7 +11,10 @@ def _print_progress(stage: str, percent: int, message: str):
 
 
 def main():
-    result = Orchestrator().run(progress=_print_progress)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stage", choices=["full", "todo", "draft"], default="full")
+    args = parser.parse_args()
+    result = Orchestrator().run(progress=_print_progress, stage=args.stage)
     print("")
     print(f"Pending tasks: {result['count']}")
     print(f"Index: {result['index_path']}")

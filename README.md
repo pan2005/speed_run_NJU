@@ -52,3 +52,19 @@ Terminal -> Run Task -> LMS: Check and Draft Homework
 ## Source Adapter Boundary
 
 学校系统接入只需要实现 `lms_agent.sources.base.AssignmentSource`，输出标准 `AssignmentPackage`。后续换学校时，只新增一个 source adapter，不需要改 Kimi 写作业模块。
+## PDF Output (New)
+
+- Primary entry remains `artifacts\latest\index.html`.
+- Each assignment folder now attempts to generate `result.pdf` from `result.md`.
+- `result.html` is still generated as compatibility fallback output.
+- If LaTeX dependencies are missing, the pipeline continues and HTML remains available.
+
+Required binaries for PDF:
+- `xelatex`
+- `pdftocairo`
+
+Optional env overrides:
+- `PDF_RENDER_ENABLED=true|false`
+- `PDF_FALLBACK_TO_HTML=true|false`
+- `XELATEX_BIN=<absolute path>`
+- `PDFTOCAIRO_BIN=<absolute path>`

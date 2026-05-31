@@ -1,15 +1,25 @@
 import html
 from pathlib import Path
 
+from ..config import SETTINGS
+from ..latex_renderer import LatexRenderer
 from ..utils import write_json
 
 
 class PackagerAgent:
+    def __init__(self, settings=SETTINGS):
+        self.settings = settings
+        self.latex = LatexRenderer(
+            enabled=settings.pdf_render_enabled,
+            fallback_to_html=settings.pdf_fallback_to_html,
+            xelatex_bin=settings.xelatex_bin,
+            pdftocairo_bin=settings.pdftocairo_bin,
+        )
+
     def write_task(self, assignment_dir: Path, task: dict, result: dict, logs: dict) -> dict:
         assignment_dir.mkdir(parents=True, exist_ok=True)
         write_json(assignment_dir / "task.json", task)
         write_json(assignment_dir / "result.json", result)
-        write_json(assignment_dir / "model_log.json", logs)
 
         markdown = result.get("draft_markdown") or ""
         if result.get("result_kind") == "operation_plan":
@@ -23,8 +33,14 @@ class PackagerAgent:
                 markdown += "\n\n## Detail\n\n" + detail.strip()
         if not markdown.strip():
             markdown = "# Empty Model Output\n\nNo usable result content was produced. Please rerun and check model_log.json."
-        (assignment_dir / "result.md").write_text(markdown + "\n", encoding="utf-8")
-        (assignment_dir / "result.html").write_text(self._markdown_to_html(task, markdown), encoding="utf-8")
+        result_md_path = assignment_dir / "result.md"
+        result_html_path = assignment_dir / "result.html"
+        result_pdf_path = assignment_dir / "result.pdf"
+        result_md_path.write_text(markdown + "\n", encoding="utf-8")
+        pdf_state = self.latex.render_markdown_to_pdf(markdown, result_pdf_path)
+        result_html_path.write_text(self._markdown_to_html(task, markdown), encoding="utf-8")
+        logs["pdf_render"] = pdf_state
+        write_json(assignment_dir / "model_log.json", logs)
 
         sources_lines = ["# Sources", ""]
         for src in task.get("source_files", []):
@@ -49,8 +65,11 @@ class PackagerAgent:
             "question_solved": int(result.get("question_solved") or 0),
             "question_failed": int(result.get("question_failed") or 0),
             "service_unavailable_questions": int(result.get("service_unavailable_questions") or 0),
-            "result_md": str(assignment_dir / "result.md"),
-            "result_html": str(assignment_dir / "result.html"),
+            "result_md": str(result_md_path),
+            "result_html": str(result_html_path),
+            "result_pdf": str(result_pdf_path),
+            "pdf_generated": pdf_state.get("status") == "ok" and result_pdf_path.exists(),
+            "pdf_error": pdf_state.get("error") or None,
             "missing_inputs": result.get("missing_inputs") or [],
         }
 
@@ -69,6 +88,9 @@ class PackagerAgent:
                     f"- Need user input: {'yes' if card['needs_user_input'] else 'no'}",
                     f"- Model service issue: {'yes' if card.get('service_unavailable') else 'no'}",
                     f"- Questions: total={card.get('question_total', 0)}, solved={card.get('question_solved', 0)}, failed={card.get('question_failed', 0)}",
+                    f"- PDF generated: {'yes' if card.get('pdf_generated') else 'no'}",
+                    f"- PDF: {card['result_pdf']}",
+                    f"- PDF error: {card.get('pdf_error') or '(none)'}",
                     f"- Markdown: {card['result_md']}",
                     f"- HTML: {card['result_html']}",
                     "",
@@ -80,8 +102,14 @@ class PackagerAgent:
         cards_html = []
         for card in cards:
             result_html_rel = Path(card["result_html"]).resolve().relative_to(latest_dir.resolve())
+            result_pdf_rel = Path(card["result_pdf"]).resolve().relative_to(latest_dir.resolve())
             missing = "".join(f"<li>{html.escape(item)}</li>" for item in card.get("missing_inputs", []))
             missing_block = f"<ul>{missing}</ul>" if missing else "<p>None.</p>"
+            pdf_block = (
+                f'<p><a href="{html.escape(str(result_pdf_rel).replace("\\\\", "/"))}">Open PDF result</a></p>'
+                if card.get("pdf_generated")
+                else f'<p><strong>PDF:</strong> unavailable ({html.escape(card.get("pdf_error") or "unknown error")})</p>'
+            )
             cards_html.append(
                 f"""
 <article class="card">
@@ -92,7 +120,8 @@ class PackagerAgent:
   <p><strong>Need user input:</strong> {"Yes" if card['needs_user_input'] else "No"}</p>
   <p><strong>Model service issue:</strong> {"Yes" if card.get('service_unavailable') else "No"}</p>
   <p><strong>Questions:</strong> total={card.get('question_total', 0)}, solved={card.get('question_solved', 0)}, failed={card.get('question_failed', 0)}</p>
-  <p><a href="{html.escape(str(result_html_rel).replace('\\', '/'))}">Open task result</a></p>
+  {pdf_block}
+  <p><a href="{html.escape(str(result_html_rel).replace('\\', '/'))}">Open HTML result</a></p>
   <details><summary>Missing inputs</summary>{missing_block}</details>
 </article>
 """

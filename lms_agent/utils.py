@@ -1,12 +1,16 @@
 import html
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-LOCAL_TZ = ZoneInfo("Asia/Shanghai")
+try:
+    LOCAL_TZ = ZoneInfo("Asia/Shanghai")
+except ZoneInfoNotFoundError:
+    # Windows Python may not have tzdata installed; fall back to China Standard Time.
+    LOCAL_TZ = timezone(timedelta(hours=8))
 
 
 def ensure_dirs(*paths: Path) -> None:

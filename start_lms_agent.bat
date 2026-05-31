@@ -11,7 +11,8 @@ if %ERR% neq 0 (
 ) else (
   echo.
   echo LMS workflow completed.
-  echo Main output: %~dp0artifacts\latest\index.html
+  echo Main entry: %~dp0artifacts\latest\index.html
+  echo Per-assignment PDF: each task folder contains result.pdf
 )
 echo.
 pause

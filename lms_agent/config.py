@@ -20,6 +20,13 @@ def _first_existing_path(paths: list[Path]) -> Path:
     return paths[0]
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path = ROOT
@@ -57,6 +64,10 @@ class Settings:
     kimi_hard_timeout_sec: int = int(os.getenv("KIMI_HARD_TIMEOUT_SEC", "90"))
     solver_request_timeout_sec: int = int(os.getenv("SOLVER_REQUEST_TIMEOUT_SEC", "75"))
     solver_hard_timeout_sec: int = int(os.getenv("SOLVER_HARD_TIMEOUT_SEC", "240"))
+    pdf_render_enabled: bool = _env_bool("PDF_RENDER_ENABLED", True)
+    pdf_fallback_to_html: bool = _env_bool("PDF_FALLBACK_TO_HTML", True)
+    xelatex_bin: str = os.getenv("XELATEX_BIN", "")
+    pdftocairo_bin: str = os.getenv("PDFTOCAIRO_BIN", "")
 
     @property
     def edge_port(self) -> int:

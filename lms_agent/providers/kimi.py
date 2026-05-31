@@ -154,6 +154,7 @@ class KimiProvider:
         prompt = (
             "Solve exactly one homework question. Return JSON only.\n"
             "Keep the solution concise and audit-friendly.\n"
+            "You must solve ONLY the target question id (qid) and ignore other questions.\n"
             "You may use sibling context when the question references previous sub-questions.\n"
             f"Schema: {json.dumps(schema, ensure_ascii=False)}\n"
             f"Input: {json.dumps({'course': task.get('course'), 'assignment_title': task.get('assignment_title'), 'question': question, 'sibling_context': sibling_context}, ensure_ascii=False)}"
