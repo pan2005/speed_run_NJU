@@ -1,9 +1,10 @@
 import html
+import os
 from pathlib import Path
 
 from ..config import SETTINGS
 from ..latex_renderer import LatexRenderer
-from ..utils import write_json
+from ..utils import ensure_dirs, safe_name, write_json
 
 
 class PackagerAgent:
@@ -35,9 +36,24 @@ class PackagerAgent:
             markdown = "# Empty Model Output\n\nNo usable result content was produced. Please rerun and check model_log.json."
         result_md_path = assignment_dir / "result.md"
         result_html_path = assignment_dir / "result.html"
-        result_pdf_path = assignment_dir / "result.pdf"
+        ensure_dirs(self.settings.pdf_output_dir)
+        assignment_id = safe_name(str(task.get("assignment_id") or "unknown"), 40)
+        assignment_title = safe_name(str(task.get("assignment_title") or "untitled"), 100)
+        result_pdf_path = self.settings.pdf_output_dir / f"{assignment_id}_{assignment_title}.pdf"
         result_md_path.write_text(markdown + "\n", encoding="utf-8")
-        pdf_state = self.latex.render_markdown_to_pdf(markdown, result_pdf_path)
+        skip_pdf_reason = {
+            "skipped": "user_selected_skip",
+            "needs_route_confirmation": "needs_route_confirmation",
+        }.get(result.get("result_kind"))
+        pdf_state = (
+            {"status": "skipped", "error": "todo_review_pending"}
+            if logs.get("stage") == "todo_only"
+            else (
+                {"status": "skipped", "error": skip_pdf_reason}
+                if skip_pdf_reason
+                else self.latex.render_markdown_to_pdf(markdown, result_pdf_path)
+            )
+        )
         result_html_path.write_text(self._markdown_to_html(task, markdown), encoding="utf-8")
         logs["pdf_render"] = pdf_state
         write_json(assignment_dir / "model_log.json", logs)
@@ -102,7 +118,7 @@ class PackagerAgent:
         cards_html = []
         for card in cards:
             result_html_rel = Path(card["result_html"]).resolve().relative_to(latest_dir.resolve())
-            result_pdf_rel = Path(card["result_pdf"]).resolve().relative_to(latest_dir.resolve())
+            result_pdf_rel = Path(os.path.relpath(Path(card["result_pdf"]).resolve(), latest_dir.resolve()))
             missing = "".join(f"<li>{html.escape(item)}</li>" for item in card.get("missing_inputs", []))
             missing_block = f"<ul>{missing}</ul>" if missing else "<p>None.</p>"
             pdf_block = (

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NJU LMS Homework Agent Workflow</title>
+  <style>
+    :root {
+      --ink: #08111f;
+      --muted: #52627a;
+      --line: #cfdaea;
+      --soft: #f5f8fc;
+      --blue: #087fff;
+      --green: #00a96e;
+      --violet: #6d5dfc;
+      --orange: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    html, body { width: 1920px; height: 1080px; margin: 0; overflow: hidden; }
+    body {
+      background: #fff;
+      color: var(--ink);
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    main { padding: 46px 54px 34px; }
+    header { display: flex; align-items: flex-start; justify-content: space-between; }
+    h1 { margin: 0; font-size: 52px; line-height: 1; letter-spacing: 0; }
+    .subtitle { margin-top: 14px; color: #263650; font-size: 23px; }
+    .version { color: #34435d; font-size: 16px; letter-spacing: 0; }
+    .version b { color: var(--blue); margin-left: 12px; }
+    .pipeline {
+      display: grid;
+      grid-template-columns: 235px 52px 258px 52px 330px 52px 300px 52px 270px;
+      align-items: center;
+      margin-top: 30px;
+    }
+    .stage {
+      height: 330px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 22px 18px;
+      background: #fff;
+      box-shadow: 0 18px 42px rgba(48, 76, 113, .06);
+    }
+    .stage.review { border-color: #92bfff; box-shadow: 0 18px 46px rgba(8, 127, 255, .10); }
+    .icon {
+      display: grid;
+      width: 67px;
+      height: 67px;
+      margin: 0 auto;
+      place-items: center;
+      border: 1px solid #b9c7d9;
+      border-radius: 20px;
+      color: var(--blue);
+      font-size: 32px;
+      font-weight: 700;
+    }
+    .rule { width: 62px; height: 4px; margin: 19px auto 15px; border-radius: 4px; background: var(--blue); }
+    .stage h2 { margin: 0; text-align: center; font-size: 23px; letter-spacing: 0; }
+    .stage .lead { margin: 7px 0 0; text-align: center; color: #33425b; font-size: 16px; }
+    .tech {
+      margin-top: 18px;
+      padding-top: 15px;
+      border-top: 1px dashed #c1cede;
+      color: #31415a;
+      font-size: 13px;
+      line-height: 1.8;
+    }
+    .arrow { color: var(--blue); text-align: center; font-size: 43px; font-weight: 300; }
+    .branches {
+      display: grid;
+      grid-template-columns: 340px 36px 340px 36px 340px;
+      align-items: center;
+      margin: 30px 0 0 280px;
+    }
+    .branch {
+      min-height: 120px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 15px 17px;
+      background: var(--soft);
+    }
+    .branch h3 { margin: 0; font-size: 17px; }
+    .branch p { margin: 7px 0 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+    .branch.kimi { border-color: #b9b2ff; background: #f7f6ff; }
+    .branch.deepseek { border-color: #94dfc0; background: #f2fbf7; }
+    .branch.pdf { border-color: #a9cdfc; background: #f3f8ff; }
+    .tiny-arrow { color: var(--blue); text-align: center; font-size: 27px; }
+    .outbox {
+      position: absolute;
+      right: 54px;
+      top: 535px;
+      width: 270px;
+      min-height: 205px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 15px;
+      background: #fff;
+    }
+    .outbox h3 { margin: 0 0 10px; font-size: 16px; }
+    .file {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 8px;
+      padding: 10px;
+      border: 1px solid #dbe4ef;
+      border-radius: 8px;
+      color: #25354e;
+      font-size: 14px;
+    }
+    .file b { color: var(--blue); font-size: 11px; }
+    .codex {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      width: 690px;
+      margin: 28px auto 0;
+      padding: 17px 24px;
+      border: 2px solid var(--blue);
+      border-radius: 16px;
+      background: #f8fbff;
+    }
+    .codex .icon { width: 74px; height: 74px; flex: 0 0 auto; border-color: #90bcf6; font-size: 29px; }
+    .codex h2 { margin: 0; font-size: 22px; }
+    .codex p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+    footer {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      margin-top: 28px;
+      border-top: 1px dashed #b7c6da;
+      padding-top: 16px;
+    }
+    footer div { color: #35445d; text-align: center; font-size: 13px; }
+    footer div:last-child { color: var(--blue); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>NJU LMS HOMEWORK AGENT</h1>
+        <div class="subtitle">从待办快照到独立 PDF，再到 Codex 自动手写图</div>
+      </div>
+      <div class="version">INTERACTIVE PIPELINE <b>/ v1.2</b></div>
+    </header>
+
+    <section class="pipeline">
+      <article class="stage">
+        <div class="icon">01</div><div class="rule"></div>
+        <h2>登录 LMS</h2><p class="lead">复用浏览器会话</p>
+        <div class="tech">Chrome / Edge Remote Debugging<br>CDP · WebSocket · Cookie Session</div>
+      </article>
+      <div class="arrow">→</div>
+      <article class="stage">
+        <div class="icon">02</div><div class="rule"></div>
+        <h2>获取待办快照</h2><p class="lead">原始 API 数据落盘</p>
+        <div class="tech">LMS REST API · requests.Session<br>/api/todos · 附件下载 · api_snapshot.json</div>
+      </article>
+      <div class="arrow">→</div>
+      <article class="stage review">
+        <div class="icon">03</div><div class="rule"></div>
+        <h2>Todo Review 核对</h2><p class="lead">自动打开页面 · 保存后 Enter</p>
+        <div class="tech">人工编辑题面与题号 · 必选 route_mode<br>补题文本整段粘贴 · GET /api/readiness<br>原始快照仅展示审计，不进入模型上下文</div>
+      </article>
+      <div class="arrow">→</div>
+      <article class="stage">
+        <div class="icon">04</div><div class="rule"></div>
+        <h2>显式路由</h2><p class="lead">职责边界清晰可控</p>
+        <div class="tech">text_full → DeepSeek<br>problem_refs / attachment → Kimi 提题<br>skip → 本地跳过，不调用模型</div>
+      </article>
+      <div class="arrow">→</div>
+      <article class="stage">
+        <div class="icon">05</div><div class="rule"></div>
+        <h2>生成结果</h2><p class="lead">每项作业独立 PDF</p>
+        <div class="tech">Markdown → LaTeX → PDF<br>XeLaTeX · xeCJK · pdftocairo<br>HTML fallback · index.html 总览</div>
+      </article>
+    </section>
+
+    <section class="branches">
+      <article class="branch kimi">
+        <h3>Kimi · 只负责提题</h3>
+        <p>附件图片、PDF 渲染页、补题图片与 supplement_text<br>输出结构化 question_list.json，不生成答案</p>
+      </article>
+      <div class="tiny-arrow">→</div>
+      <article class="branch deepseek">
+        <h3>DeepSeek · 统一中文解答</h3>
+        <p>完整文本直接解答；提取后的题目逐题求解<br>deepseek-chat / DeepSeek 系列 fallback</p>
+      </article>
+      <div class="tiny-arrow">→</div>
+      <article class="branch pdf">
+        <h3>LaTeX Renderer · 独立产物</h3>
+        <p>每项作业单独输出 result.pdf<br>缺少依赖时回退 result.html，不中断流程</p>
+      </article>
+    </section>
+
+    <aside class="outbox">
+      <h3>输出目录 / artifacts/pdf_outbox/</h3>
+      <div class="file">assignment_01.pdf <b>主结果</b></div>
+      <div class="file">assignment_02.pdf <b>主结果</b></div>
+      <div class="file">index.html <b>总览入口</b></div>
+    </aside>
+
+    <section class="codex">
+      <div class="icon">AI</div>
+      <div>
+        <h2>Codex 自动化读取 PDF，并持续生成手写图</h2>
+        <p>自动检测新文件 · 解析 PDF 内容 · 生成高质量手写图片 · 持续更新状态</p>
+      </div>
+    </section>
+
+    <footer>
+      <div>LOGIN</div><div>TODO</div><div>REVIEW</div><div>ROUTE</div>
+      <div>KIMI EXTRACT</div><div>DEEPSEEK SOLVE</div><div>LATEX PDF</div><div>CODEX AUTO</div>
+    </footer>
+  </main>
+</body>
+</html>

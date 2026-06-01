@@ -27,6 +27,14 @@ def _env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() not in {"0", "false", "no", "off"}
 
 
+def _env_path(name: str, default: Path) -> Path:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    path = Path(value)
+    return path if path.is_absolute() else ROOT / path
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path = ROOT
@@ -66,6 +74,7 @@ class Settings:
     solver_hard_timeout_sec: int = int(os.getenv("SOLVER_HARD_TIMEOUT_SEC", "240"))
     pdf_render_enabled: bool = _env_bool("PDF_RENDER_ENABLED", True)
     pdf_fallback_to_html: bool = _env_bool("PDF_FALLBACK_TO_HTML", True)
+    pdf_output_dir: Path = _env_path("PDF_OUTPUT_DIR", ROOT / "artifacts" / "pdf_outbox")
     xelatex_bin: str = os.getenv("XELATEX_BIN", "")
     pdftocairo_bin: str = os.getenv("PDFTOCAIRO_BIN", "")
 

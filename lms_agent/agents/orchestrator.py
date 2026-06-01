@@ -10,13 +10,14 @@ from .packager_agent import PackagerAgent
 
 
 ProgressCallback = Callable[[str, int, str], None]
+ROUTE_MODES = {"text_full", "problem_refs_only", "attachment_extract", "skip"}
 
 
 class Orchestrator:
     def __init__(self, settings=SETTINGS, source=None):
         self.settings = settings
         self.source = source or NJULMSSource(settings)
-        self.packager = PackagerAgent()
+        self.packager = PackagerAgent(settings)
         self.kimi = KimiProvider(settings)
 
     def run(self, progress: ProgressCallback | None = None, stage: str = "full") -> dict:
@@ -54,6 +55,10 @@ class Orchestrator:
             emit("ROUTE", 20 + idx, f"Preparing task {idx}/{len(packages)}")
             task = self._build_task(package)
             write_json(Path(package.assignment_dir) / "task.json", task)
+            write_json(
+                Path(package.assignment_dir) / "api_snapshot.json",
+                {"todo": package.todo, "activity": package.activity, "sources": package.sources},
+            )
             placeholder = {
                 "title": task["assignment_title"],
                 "result_kind": "todo_only",
@@ -134,59 +139,96 @@ class Orchestrator:
         manual_inputs = self._load_manual_inputs(assignment_dir)
         manual_assets = self._load_manual_assets(task, assignment_dir)
         task["manual_question_inputs"] = manual_inputs
-        if manual_assets and not task.get("assets"):
-            task["assets"] = manual_assets
-        if task["classification"]["problem_refs"] and not task["source_files"] and not manual_inputs and not task["assets"]:
-            task["task_type"] = "problem_number_only"
+        if manual_assets:
+            task["assets"] = list(task.get("assets") or []) + manual_assets
+        route_mode = str(task.get("route_mode") or "").strip()
+        if route_mode not in ROUTE_MODES:
+            task["task_type"] = "needs_route_confirmation"
             result = {
                 "title": task["assignment_title"],
-                "result_kind": "needs_user_input",
+                "result_kind": "needs_route_confirmation",
                 "needs_user_input": True,
-                "missing_inputs": [
-                    "Only problem numbers found in LMS. Please provide the full question statement by question id.",
-                    f"Create {assignment_dir / 'manual_question_inputs.json'} with question id keys (e.g., 5-1), or put images/PDF into {self.settings.manual_inputs}.",
-                ],
+                "missing_inputs": ["Please confirm the task route in the Todo Review page before generating a draft."],
                 "action_plan": [],
                 "draft_markdown": "",
                 "notes": [],
             }
-            classify_log = {"skipped": True, "reason": "problem_number_only_local_rule"}
-            result_log = {"skipped": True, "reason": "needs_user_input"}
-        else:
-            emit("CLASSIFY", base + 10, f"Classifying task type {idx}/{total}")
-            classify_input = {
-                "course": task["course"],
+            classify_log = {"skipped": True, "reason": "needs_route_confirmation"}
+            result_log = {"skipped": True, "reason": "needs_route_confirmation"}
+        elif route_mode == "skip":
+            task["task_type"] = "skipped"
+            result = {
                 "title": task["assignment_title"],
-                "description": task["description"],
-                "problem_refs": task["classification"]["problem_refs"],
-                "upload_names": [s.get("name") for s in task["source_files"]],
-                "assets": task["assets"],
+                "result_kind": "skipped",
+                "needs_user_input": False,
+                "missing_inputs": [],
+                "action_plan": [],
+                "draft_markdown": "# Skipped\n\nThis task was skipped during Todo Review.",
+                "notes": [],
             }
-            classify_result, classify_log = self.kimi.classify_task(classify_input)
-            task["task_type"] = classify_result.get("task_type", "general_homework")
-            if task["source_files"] or task["assets"]:
-                task["task_type"] = "attachment_problem"
-            emit("KIMI", base + 18, f"Generating result {idx}/{total}")
-            model_input = {
-                "course": task["course"],
-                "assignment_title": task["assignment_title"],
-                "deadline": task["deadline"],
-                "task_type": task["task_type"],
-                "description": task["description"],
-                "problem_refs": task["classification"]["problem_refs"],
-                "source_files": task["source_files"],
-                "assets": task["assets"],
-                "manual_question_inputs": manual_inputs,
-            }
-            if task["task_type"] == "attachment_problem" and task["assets"]:
-                result, result_log = self._solve_attachment_task(model_input, assignment_dir, emit, base, idx, total)
-            elif manual_inputs and task["classification"]["problem_refs"] and not task["source_files"]:
-                result, result_log = self._solve_manual_only_task(model_input, assignment_dir, emit, base, idx, total)
+            classify_log = {"skipped": True, "reason": "user_selected_skip"}
+            result_log = {"skipped": True, "reason": "user_selected_skip"}
+        elif route_mode == "text_full":
+            task["task_type"] = "general_homework"
+            classify_log = {"skipped": True, "reason": "user_confirmed_text_full"}
+            if not str(task.get("description") or "").strip():
+                result = self._needs_user_input(task, ["Please provide the complete question text in Todo Review."])
+                result_log = {"skipped": True, "reason": "missing_full_text"}
             else:
-                result, result_log = self.kimi.build_result(model_input)
+                emit("GENERATE", base + 18, f"Generating text draft with DeepSeek {idx}/{total}")
+                result, result_log = self.kimi.build_result(self._model_input(task, manual_inputs))
+        else:
+            task["task_type"] = "attachment_problem"
+            classify_log = {"skipped": True, "reason": f"user_confirmed_{route_mode}"}
+            supplement_text = str(task.get("supplement_text") or "").strip()
+            if manual_inputs:
+                result, result_log = self._solve_manual_only_task(
+                    self._model_input(task, manual_inputs), assignment_dir, emit, base, idx, total
+                )
+            elif route_mode == "problem_refs_only" and not supplement_text and not task["assets"]:
+                result = self._needs_user_input(
+                    task,
+                    [
+                        "Only problem references are available. Add supplement text or place images/PDF "
+                        f"under {self.settings.manual_inputs} using assignment id {task.get('assignment_id')}."
+                    ],
+                )
+                result_log = {"skipped": True, "reason": "problem_refs_missing_supplement"}
+            elif not supplement_text and not task["assets"]:
+                result = self._needs_user_input(task, ["No attachment or supplement text is available for question extraction."])
+                result_log = {"skipped": True, "reason": "missing_extraction_material"}
+            else:
+                result, result_log = self._solve_attachment_task(
+                    self._model_input(task, manual_inputs), assignment_dir, emit, base, idx, total
+                )
         emit("WRITE", base + 26, f"Writing task output {idx}/{total}")
         logs = {"model_check": model_info or {}, "classification": classify_log, "generation": result_log}
         return self.packager.write_task(assignment_dir, task, result, logs)
+
+    def _model_input(self, task: dict, manual_inputs: dict) -> dict:
+        return {
+            "course": task["course"],
+            "assignment_title": task["assignment_title"],
+            "deadline": task["deadline"],
+            "task_type": task["task_type"],
+            "description": task["description"],
+            "problem_refs": task["classification"]["problem_refs"],
+            "source_files": task["source_files"],
+            "assets": task["assets"],
+            "manual_question_inputs": manual_inputs,
+            "supplement_text": task.get("supplement_text", ""),
+        }
+
+    def _needs_user_input(self, task: dict, missing_inputs: list[str]) -> dict:
+        return {
+            "title": task["assignment_title"],
+            "result_kind": "needs_user_input",
+            "needs_user_input": True,
+            "missing_inputs": missing_inputs,
+            "action_plan": [],
+            "draft_markdown": "",
+            "notes": [],
+        }
 
     def _solve_attachment_task(self, model_input: dict, assignment_dir: Path, emit: ProgressCallback, base: int, idx: int, total: int):
         emit("EXTRACT", base + 20, f"Extracting question list {idx}/{total}")
@@ -314,7 +356,29 @@ class Orchestrator:
 
     def _load_task(self, assignment_dir: Path) -> dict:
         import json
-        return json.loads((assignment_dir / "task.json").read_text(encoding="utf-8"))
+        task = json.loads((assignment_dir / "task.json").read_text(encoding="utf-8-sig"))
+        override_path = assignment_dir / "manual_task_overrides.json"
+        if not override_path.exists():
+            return task
+        try:
+            overrides = json.loads(override_path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return task
+        if not isinstance(overrides, dict):
+            return task
+        if "assignment_title" in overrides:
+            task["assignment_title"] = str(overrides["assignment_title"]).strip()
+        if "description" in overrides:
+            task["description"] = str(overrides["description"]).strip()
+            task["classification"]["description"] = task["description"]
+        if "problem_refs" in overrides and isinstance(overrides["problem_refs"], list):
+            task["classification"]["problem_refs"] = [
+                str(item).strip() for item in overrides["problem_refs"] if str(item).strip()
+            ]
+        task["reviewer_notes"] = str(overrides.get("reviewer_notes") or "").strip()
+        task["route_mode"] = str(overrides.get("route_mode") or "").strip()
+        task["supplement_text"] = str(overrides.get("supplement_text") or "").strip()
+        return task
 
     def _load_manual_assets(self, task: dict, assignment_dir: Path) -> list[dict]:
         assets: list[dict] = []

@@ -1,11 +1,12 @@
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
+$reviewProcess = $null
 
 function Write-Banner {
     $line = "=" * 72
     Write-Host $line -ForegroundColor DarkCyan
     Write-Host "  LMS AGENT :: INTERACTIVE CONSOLE  [NJU HOMEWORK PIPELINE]" -ForegroundColor Cyan
-    Write-Host "  mode=todo+draft  output=index.html + per-assignment result.pdf" -ForegroundColor DarkGray
+    Write-Host "  mode=todo+draft  output=index.html + centralized PDF outbox" -ForegroundColor DarkGray
     Write-Host $line -ForegroundColor DarkCyan
     Write-Host ""
 }
@@ -30,50 +31,33 @@ function Write-Stage {
     Write-Host ("[{0}] {1,3}% [{2,-10}] {3}" -f $bar, $Percent, $Stage, $Message) -ForegroundColor Cyan
 }
 
-function Ask-Choice {
-    param(
-        [string]$Prompt,
-        [string[]]$Allowed
-    )
-    while ($true) {
-        $v = (Read-Host "$Prompt [$($Allowed -join '/')]").Trim().ToLower()
-        if ($Allowed -contains $v) { return $v }
-        Write-Host ("[!] Invalid choice: {0}" -f $v) -ForegroundColor Yellow
-    }
-}
-
-function Write-ManualInputs {
+function Start-TodoReviewServer {
     param([string]$LatestDir)
-    $taskFiles = Get-ChildItem -Path $LatestDir -Recurse -Filter "task.json" -File -ErrorAction SilentlyContinue
-    foreach ($file in $taskFiles) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = $listener.LocalEndpoint.Port
+    $listener.Stop()
+    $url = "http://127.0.0.1:$port"
+    $process = Start-Process -FilePath "python" `
+        -ArgumentList @("-m", "lms_agent.todo_review", "--root", $LatestDir, "--port", "$port") `
+        -PassThru -WindowStyle Hidden
+    for ($i = 0; $i -lt 30; $i++) {
         try {
-            $task = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            Invoke-WebRequest -Uri "$url/health" -UseBasicParsing -TimeoutSec 1 | Out-Null
+            return @{ Process = $process; Url = $url }
         }
         catch {
-            Write-Host "[!] Skip invalid task.json: $($file.FullName)" -ForegroundColor Yellow
-            Write-Host $_.Exception.Message -ForegroundColor Yellow
-            continue
+            Start-Sleep -Milliseconds 250
         }
-        $hasRefs = @($task.classification.problem_refs).Count -gt 0
-        $hasSources = @($task.source_files).Count -gt 0
-        if (-not $hasRefs -or $hasSources) { continue }
-        Write-Host ""
-        Write-Host "[?] Need question statements: $($task.assignment_title)" -ForegroundColor Yellow
-        Write-Host ("    Problem refs: {0}" -f (@($task.classification.problem_refs) -join ', ')) -ForegroundColor DarkYellow
-        $choice = Ask-Choice -Prompt "Supplement now or skip" -Allowed @("supplement","skip")
-        if ($choice -eq "skip") { continue }
-        $map = @{}
-        foreach ($qid in @($task.classification.problem_refs)) {
-            $txt = Read-Host "Paste statement for question [$qid] (leave blank to skip)"
-            if (-not [string]::IsNullOrWhiteSpace($txt)) {
-                $map[$qid] = $txt
-            }
-        }
-        if ($map.Count -gt 0) {
-            $outPath = Join-Path $file.Directory.FullName "manual_question_inputs.json"
-            ($map | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $outPath -Encoding UTF8
-            Write-Host "[+] Saved: $outPath" -ForegroundColor Green
-        }
+    }
+    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+    throw "Todo review server did not start."
+}
+
+function Stop-TodoReviewServer {
+    param($Process)
+    if ($null -ne $Process -and -not $Process.HasExited) {
+        Stop-Process -Id $Process.Id -Force
     }
 }
 
@@ -94,27 +78,35 @@ try {
         throw "lms_agent exited with code $LASTEXITCODE"
     }
 
-    $indexPath = Join-Path $PSScriptRoot "artifacts\latest\index.html"
+    $latestDir = Join-Path $PSScriptRoot "artifacts\latest"
+    $reviewServer = Start-TodoReviewServer -LatestDir $latestDir
+    $reviewProcess = $reviewServer.Process
+    $reviewUrl = $reviewServer.Url
+    Write-Info "Raw LMS todo review is available at: $reviewUrl"
+    Start-Process $reviewUrl | Out-Null
+    Write-Host "[+] Opened raw LMS todo review: $reviewUrl" -ForegroundColor Green
     Write-Host ""
     while ($true) {
-        $next = Ask-Choice -Prompt "Todo list ready. open/close/continue" -Allowed @("open","close","continue")
-        if ($next -eq "open") {
-            if (Test-Path $indexPath) {
-                Start-Process $indexPath | Out-Null
-                Write-Host "[+] Opened: $indexPath" -ForegroundColor Green
-            } else {
-                Write-Host "[!] Index file not found yet: $indexPath" -ForegroundColor Yellow
-            }
+        Read-Host "Todo Review opened. Save every task, then press Enter to continue"
+        try {
+            $readiness = Invoke-RestMethod -Uri "$reviewUrl/api/readiness" -TimeoutSec 3
+        } catch {
+            Write-Host "[!] Unable to check Todo Review readiness. Keep the review page open and try again." -ForegroundColor Yellow
             continue
         }
-        if ($next -eq "close") {
-            Write-Host "[x] Stopped after todo generation." -ForegroundColor Yellow
-            exit 0
+        if (-not $readiness.ready) {
+            Write-Host "[!] Some tasks still need a route selection:" -ForegroundColor Yellow
+            foreach ($item in $readiness.pending) {
+                Write-Host ("    - {0}" -f $item.assignment_title) -ForegroundColor Yellow
+            }
+            Write-Host "    Open Todo Review, select a route for every task, and save changes." -ForegroundColor DarkGray
+            continue
         }
         break
     }
-
-    Write-ManualInputs -LatestDir (Join-Path $PSScriptRoot "artifacts\latest")
+    Stop-TodoReviewServer -Process $reviewProcess
+    $reviewProcess = $null
+    Write-Info "Todo review saved. Starting recognition and draft generation."
 
     Write-Stage -Stage "DRAFT" -Percent 55 -Message "Generating drafts from todo snapshot"
     python -m lms_agent --stage draft
@@ -128,12 +120,13 @@ try {
         Start-Process $indexPath | Out-Null
         Write-Host ""
         Write-Host ("[OK] Result index: {0}" -f $indexPath) -ForegroundColor Green
-        Write-Host ("[OK] PDF outputs: each assignment folder contains result.pdf") -ForegroundColor Green
+        Write-Host ("[OK] PDF outbox: {0}" -f (Join-Path $PSScriptRoot "artifacts\pdf_outbox")) -ForegroundColor Green
     } else {
         Write-Stage -Stage "DONE" -Percent 100 -Message "Completed without index file"
     }
 }
 catch {
+    Stop-TodoReviewServer -Process $reviewProcess
     Write-Host ""
     Write-Host ("[ERR] Pipeline failed: {0}" -f $_.Exception.Message) -ForegroundColor Red
     Write-Host "[HINT] If this is a login/session issue, reopen LMS in the same browser window and retry."

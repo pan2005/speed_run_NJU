@@ -23,7 +23,7 @@ class KimiProvider:
         self._solver_client = OpenAI(
             api_key=(self.settings.solver_api_key or self.settings.kimi_api_key),
             base_url=(self.settings.solver_base_url or self.settings.kimi_base_url).rstrip("/"),
-            timeout=self.settings.kimi_request_timeout_sec,
+            timeout=self.settings.solver_request_timeout_sec,
             max_retries=0,
         )
         self._available_models_cache: set[str] | None = None
@@ -50,32 +50,6 @@ class KimiProvider:
             info["error"] = f"{type(exc).__name__}: {exc}"
         return info
 
-    def classify_task(self, task: dict) -> tuple[dict, dict]:
-        schema = {
-            "task_type": "computer_operation|problem_number_only|attachment_problem|general_homework",
-            "reason": "short reason in Chinese",
-        }
-        prompt = (
-            "You classify LMS homework tasks. Return JSON only.\n"
-            f"Schema: {json.dumps(schema, ensure_ascii=False)}\n"
-            f"Input: {json.dumps(task, ensure_ascii=False)}"
-        )
-        text, log = self._chat(
-            prompt=prompt,
-            assets=task.get("assets", []),
-            preferred_models=[self.settings.kimi_model],
-            max_tokens=600,
-            allow_response_format=True,
-            client_kind="kimi",
-        )
-        parsed, parse_reason = self._parse_json_with_reason(text)
-        log["raw_model_text_preview"] = (text or "")[:800]
-        log["parse_reason"] = parse_reason
-        if not isinstance(parsed, dict) or "task_type" not in parsed:
-            parsed = {"task_type": "general_homework", "reason": "invalid model response fallback"}
-            log["error_type"] = log.get("error_type") or "invalid_model_output"
-        return parsed, log
-
     def extract_questions(self, task: dict) -> tuple[list[dict], dict]:
         schema = {
             "questions": [
@@ -89,10 +63,13 @@ class KimiProvider:
             ]
         }
         prompt = (
-            "Extract individual questions from homework attachment images. Return JSON only.\n"
-            "Do not solve questions. Keep statement concise but complete enough to solve.\n"
+            "Extract individual questions from homework material. Return JSON only.\n"
+            "Material may include attachment images, manually supplied images, rendered PDF pages, "
+            "and pasted supplement text.\n"
+            "Do not solve questions. Keep each statement concise but complete enough to solve.\n"
+            "If the material does not contain an extractable question, return an empty questions list.\n"
             f"Schema: {json.dumps(schema, ensure_ascii=False)}\n"
-            f"Input: {json.dumps({'title': task.get('assignment_title'), 'course': task.get('course')}, ensure_ascii=False)}"
+            f"Input: {json.dumps({'title': task.get('assignment_title'), 'course': task.get('course'), 'reviewed_description': task.get('description'), 'supplement_text': task.get('supplement_text')}, ensure_ascii=False)}"
         )
         text, log = self._chat(
             prompt=prompt,
@@ -153,6 +130,7 @@ class KimiProvider:
         }
         prompt = (
             "Solve exactly one homework question. Return JSON only.\n"
+            "All user-facing text fields MUST be written in Simplified Chinese.\n"
             "Keep the solution concise and audit-friendly.\n"
             "You must solve ONLY the target question id (qid) and ignore other questions.\n"
             "You may use sibling context when the question references previous sub-questions.\n"
@@ -187,6 +165,16 @@ class KimiProvider:
         }, log
 
     def build_result(self, task: dict) -> tuple[dict, dict]:
+        if not self.settings.solver_api_key:
+            return {
+                "title": task.get("assignment_title", "Untitled"),
+                "result_kind": "service_unavailable",
+                "needs_user_input": False,
+                "missing_inputs": [],
+                "action_plan": [],
+                "draft_markdown": "SOLVER_API_KEY is missing. Please configure DeepSeek API key in .env.",
+                "notes": [],
+            }, {"phase": "single_task_result", "error_type": "auth_error", "reason": "missing_solver_api_key"}
         schema = {
             "title": "task title",
             "result_kind": "operation_plan|solution_draft|needs_user_input|service_unavailable",
@@ -197,7 +185,9 @@ class KimiProvider:
             "notes": ["optional notes"],
         }
         prompt = (
-            "You are an LMS homework assistant. Return JSON only.\n"
+            "You are a DeepSeek-powered LMS homework assistant. Return JSON only.\n"
+            "All user-facing text fields MUST be written in Simplified Chinese.\n"
+            "Keep draft_markdown complete but concise: no more than 3000 Chinese characters. Avoid repeated explanations.\n"
             "For operation tasks, give actionable operation steps and checks.\n"
             "For missing problem statements, do not fabricate solution.\n"
             f"Schema: {json.dumps(schema, ensure_ascii=False)}\n"
@@ -205,11 +195,11 @@ class KimiProvider:
         )
         text, log = self._chat(
             prompt=prompt,
-            assets=task.get("assets", []),
-            preferred_models=[self.settings.kimi_model],
-            max_tokens=2200,
+            assets=[],
+            preferred_models=["deepseek-chat", self.settings.solver_model, "deepseek-v3.1"],
+            max_tokens=5000,
             allow_response_format=True,
-            client_kind="kimi",
+            client_kind="solver",
         )
         parsed, parse_reason = self._parse_json_with_reason(text)
         log["phase"] = "single_task_result"
@@ -223,9 +213,8 @@ class KimiProvider:
                 "missing_inputs": [],
                 "action_plan": [],
                 "draft_markdown": (
-                    "Kimi service is temporarily unavailable. "
-                    "This task has valid attachment/input and does not need extra user material.\n\n"
-                    "Please rerun later to generate the final draft.\n\n"
+                    "DeepSeek 服务暂时不可用。当前任务已有有效题面，不需要补充材料。\n\n"
+                    "请稍后重新运行以生成最终草稿。\n\n"
                     + (text or "")[:1500]
                 ),
                 "notes": [],
@@ -256,8 +245,8 @@ class KimiProvider:
             request_timeout_cap = max(5, int(self.settings.kimi_request_timeout_sec))
             hard_timeout = max(10, int(self.settings.kimi_hard_timeout_sec))
         log: dict[str, Any] = {
-            "provider": "moonshot",
-            "requested_model": self.settings.kimi_model,
+            "provider": "deepseek" if client_kind == "solver" else "moonshot",
+            "requested_model": self.settings.solver_model if client_kind == "solver" else self.settings.kimi_model,
             "client_kind": client_kind,
             "attempt_count": 0,
             "image_count": len([a for a in assets if a.get("type") == "image"]),
@@ -272,7 +261,7 @@ class KimiProvider:
             log["solver_model"] = self.settings.solver_model
             log["solver_base_url"] = self.settings.solver_base_url
         last_error_text = ""
-        models = self._merge_models(preferred_models)
+        models = self._merge_models(preferred_models, client_kind)
         for model_name in models:
             format_options = (True, False) if allow_response_format else (False,)
             for use_response_format in format_options:
@@ -346,8 +335,13 @@ class KimiProvider:
         log["elapsed_sec"] = round(time.time() - started_at, 3)
         return f'{{"error":"request_failed","detail":"{last_error_text or "unknown"}"}}', log
 
-    def _merge_models(self, preferred: list[str]) -> list[str]:
-        ordered = preferred + [self.settings.kimi_model, "moonshot-v1-auto", "moonshot-v1-32k"]
+    def _merge_models(self, preferred: list[str], client_kind: str) -> list[str]:
+        fallback = (
+            [self.settings.solver_model, "deepseek-chat", "deepseek-v3.1"]
+            if client_kind == "solver"
+            else [self.settings.kimi_model, "moonshot-v1-auto", "moonshot-v1-32k"]
+        )
+        ordered = preferred + fallback
         seen: set[str] = set()
         out: list[str] = []
         for item in ordered:
